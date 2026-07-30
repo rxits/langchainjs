@@ -1049,6 +1049,56 @@ describe("formatStructuredToolToAnthropic", () => {
 
     expect(result).toEqual([]);
   });
+
+  // https://github.com/langchain-ai/langchainjs/issues/11240
+  describe("input_schema must be a JSON Schema object schema", () => {
+    const model = new ChatAnthropic({
+      modelName: "claude-haiku-4-5-20251001",
+      anthropicApiKey: "testing",
+    });
+
+    const objectSchema = z.object({ location: z.string() });
+
+    test.each([
+      ["zod 3 .optional()", objectSchema.optional()],
+      ["zod 3 .nullable()", objectSchema.nullable()],
+      [
+        "zod 3 .optional().default()",
+        objectSchema.optional().default({ location: "San Francisco, CA" }),
+      ],
+      [
+        "zod 3 top-level union",
+        z.union([z.object({ a: z.string() }), z.object({ b: z.string() })]),
+      ],
+      ["zod 4 .nullable()", z4.object({ location: z4.string() }).nullable()],
+    ])(
+      "throws for a tool whose schema is %s rather than emitting a typeless input_schema",
+      (_label, schema) => {
+        const getWeather = tool(async () => "sunny", {
+          name: "get_weather",
+          description: "Get weather for a location.",
+          // oxlint-disable-next-line @typescript-eslint/no-explicit-any
+          schema: schema as any,
+        });
+
+        expect(() =>
+          model.formatStructuredToolToAnthropic([getWeather])
+        ).toThrow(/get_weather.*input_schema\.type.*"object"/s);
+      }
+    );
+
+    test("emits a valid input_schema for a plain object schema", () => {
+      const getWeather = tool(async () => "sunny", {
+        name: "get_weather",
+        description: "Get weather for a location.",
+        schema: objectSchema,
+      });
+
+      const formattedTools = model.formatStructuredToolToAnthropic([getWeather]);
+
+      expect(formattedTools?.[0]).toHaveProperty("input_schema.type", "object");
+    });
+  });
 });
 
 describe("Tool search beta auto-append", () => {

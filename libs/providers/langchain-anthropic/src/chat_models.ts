@@ -252,6 +252,35 @@ function isAnthropicTool(tool: any): tool is Anthropic.Messages.Tool {
   return "input_schema" in tool;
 }
 
+/**
+ * Anthropic requires `input_schema` to be a JSON Schema object schema, i.e.
+ * `{"type": "object", ...}`. Not every schema converts to one: a schema wrapped
+ * in `.optional()` or `.nullable()`, or a top-level union, converts to
+ * `{"anyOf": [...]}` with no `type` at all. Casting that to `InputSchema`
+ * produces a request the API rejects with an opaque
+ * `tools.0.custom.input_schema.type: Field required`, so surface it here
+ * instead, naming the tool that caused it.
+ */
+function asAnthropicInputSchema(
+  schema: unknown,
+  toolName: string
+): Anthropic.Messages.Tool.InputSchema {
+  const type =
+    typeof schema === "object" && schema !== null
+      ? (schema as { type?: unknown }).type
+      : undefined;
+  if (type !== "object") {
+    throw new Error(
+      `Tool "${toolName}" has an input schema that does not convert to a JSON Schema ` +
+        `object schema. Anthropic requires \`input_schema.type\` to be "object", got ` +
+        `${JSON.stringify(type)}. Top-level \`.optional()\`, \`.nullable()\` and union ` +
+        `schemas convert to \`{"anyOf": [...]}\` with no \`type\`; pass the object schema ` +
+        `itself instead.`
+    );
+  }
+  return schema as Anthropic.Messages.Tool.InputSchema;
+}
+
 function isBuiltinTool(tool: unknown): tool is AnthropicBuiltInToolUnion {
   const builtInToolPrefixes = [
     "text_editor_",
@@ -1177,9 +1206,12 @@ export class ChatAnthropicMessages<
         return {
           name: tool.name,
           description: tool.description,
-          input_schema: (isInteropZodSchema(tool.schema)
-            ? toJsonSchema(tool.schema)
-            : tool.schema) as Anthropic.Messages.Tool.InputSchema,
+          input_schema: asAnthropicInputSchema(
+            isInteropZodSchema(tool.schema)
+              ? toJsonSchema(tool.schema)
+              : tool.schema,
+            tool.name
+          ),
           ...restExtras,
           ...(strict !== undefined ? { strict } : {}),
         };
@@ -1727,7 +1759,7 @@ export class ChatAnthropicMessages<
             name: functionName,
             description:
               jsonSchema.description ?? "A function available to call.",
-            input_schema: jsonSchema as Anthropic.Messages.Tool.InputSchema,
+            input_schema: asAnthropicInputSchema(jsonSchema, functionName),
           },
         ];
       } else if (
